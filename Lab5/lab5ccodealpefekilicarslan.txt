@@ -1,0 +1,85 @@
+#include "stm32f10x.h"
+
+volatile int duty = 50; // start at 50%
+
+void gpio_init(void);
+void timer2_pwm_init(void);
+void delay_ms(uint16_t ms);
+
+int main(void)
+{
+    gpio_init();
+    timer2_pwm_init();
+
+    while (1)
+    {
+        if (!(GPIOB->IDR & (1 << 0)))
+        {
+            delay_ms(10); // debounce
+            if (!(GPIOB->IDR & (1 << 0)))
+            {
+                if (duty < 90) duty += 10;
+
+                TIM2->CCR1 = (duty * 1000) / 100;
+                TIM2->CCR2 = ((100 - duty) * 1000) / 100;
+
+                while (!(GPIOB->IDR & (1 << 0)));
+            }
+        }
+
+        if (!(GPIOB->IDR & (1 << 1)))
+        {
+            delay_ms(10); // debounce
+            if (!(GPIOB->IDR & (1 << 1)))
+            {
+                if (duty > 10) duty -= 10;
+
+                TIM2->CCR1 = (duty * 1000) / 100;
+                TIM2->CCR2 = ((100 - duty) * 1000) / 100;
+
+                while (!(GPIOB->IDR & (1 << 1)));
+            }
+        }
+    }
+}
+
+void gpio_init(void)
+{
+    // Enable clocks
+    RCC->APB2ENR |= (1 << 2) | (1 << 3); // GPIOA + GPIOB
+
+    GPIOA->CRL &= ~((0xF << 0) | (0xF << 4));
+    GPIOA->CRL |=  (0xB << 0) | (0xB << 4);
+
+    GPIOB->CRL &= ~((0xF << 0) | (0xF << 4));
+    GPIOB->CRL |=  (0x8 << 0) | (0x8 << 4);
+    GPIOB->ODR |= (1 << 0) | (1 << 1);
+}
+
+void timer2_pwm_init(void)
+{
+    RCC->APB1ENR |= (1 << 0); // TIM2 clock
+
+    TIM2->PSC = 8 - 1;
+
+    TIM2->ARR = 1000 - 1;
+
+    TIM2->CCMR1 = 0;
+    TIM2->CCMR1 |= (6 << 4) | (6 << 12);
+    TIM2->CCMR1 |= (1 << 3) | (1 << 11); 
+
+    TIM2->CCER |= (1 << 0) | (1 << 4);
+
+    TIM2->CCR1 = 500; 
+    TIM2->CCR2 = 500; 
+
+    TIM2->CR1 |= (1 << 7); 
+    TIM2->EGR |= (1 << 0); 
+    TIM2->CR1 |= (1 << 0); 
+}
+
+void delay_ms(uint16_t ms)
+{
+    for (int i = 0; i < ms; i++)
+        for (volatile int j = 0; j < 8000; j++);
+}

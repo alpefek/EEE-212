@@ -1,0 +1,30 @@
+        AREA    |.text|, CODE, READONLY
+		THUMB
+        EXPORT  __main
+		ENTRY
+
+__main
+        MOVS    R0, #12          ; a, to be modified
+        MOVS    R1, #15          ; b, to be modified
+
+        MOV     R4, R0           ; R4 = a
+        MOV     R5, R1           ; R5 = b, so we can work on a and b without chaning R1 or R2
+GCD_LOOP
+        SUBS    R7, R4, R5       ; comparing a and b and branching accordingly
+        BEQ     GCD_DONE		  
+        BHI     A_GREATER
+
+        SUB     R5, R5, R4		 ; if a<b, go here and change to b = b - a
+        B       GCD_LOOP		 ; GO BACK TO THE START!!!
+A_GREATER						 ; if a>b, branch here
+        SUB     R4, R4, R5		 ; subtract smaller from bigger, for this case, update a = a - b
+        B       GCD_LOOP		 ; GO BACK TO THE START!!!
+GCD_DONE						 ; if a = b, branch here
+        MOV     R2, R4           ; R2 = gcd
+
+        MUL     R6, R0, R1       ; R6 = a*b
+        UDIV    R3, R6, R2       ; R3 = lcm
+STOP
+        B       STOP			 ; infinite loop!
+
+        END

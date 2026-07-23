@@ -1,0 +1,326 @@
+/* ========================= PIN MAP =========================
+ *  PA0–PA7   LCD DATA SHIT D0–D7
+ *  PA8       TRIG
+ *  PA9       ECHO
+ *  PA10      SAFE 
+ *  PA11      WARN 
+ *  PA12      FUCKFUCKFUCKFUCKFUCKFUCKFUCKFUCKFUCKFUCK
+ *  PB0       Potentiometer (ADC1_IN8)
+ *  PB1       Buzzer PWM (TIM3_CH4)
+ *  PB5       LCD EN shit
+ *  PB6       LCD RW shit
+ *  PB7       LCD RS more shit
+ *  PB8–PB15  DAC0808 D0–D7, may the will of allah send the heathen who made the DAC go to hell inshallah
+ */
+
+#include <stm32f10x.h>
+
+#define LCD_RS  7
+#define LCD_RW  6
+#define LCD_EN  5
+
+#define TS_MS    100
+#define D1_CM    50
+#define D2_CM    20
+#define DMAX_CM  200
+
+volatile uint8_t  sample_flag  = 0;
+volatile uint16_t echo_rise    = 0;
+volatile uint8_t  echo_started = 0;
+volatile uint32_t echo_us      = 0;
+volatile uint8_t  echo_done    = 0;
+
+uint32_t distance_cm = 400;
+uint16_t adc_raw     = 0;
+uint8_t  dac_code    = 0;
+uint8_t  buzzer_duty = 10;
+uint8_t  warn_count  = 0;
+
+//preshit for delaying
+void tim1_init(void)
+{
+    RCC->APB2ENR |= (1 << 11); 
+
+    TIM1->PSC = 72 - 1;        
+    TIM1->ARR = 0xFFFF;        
+    TIM1->CNT = 0;
+
+    TIM1->CR1 = 1;             
+}
+
+
+//actual delay
+void delay_us(uint32_t t)
+{
+    uint16_t start = TIM1->CNT;
+
+    while ((uint16_t)(TIM1->CNT - start) < t)
+    {
+        
+    }
+}
+
+
+// LCD bullshit
+void lcd_sendCommand(unsigned char cmd)
+{
+    GPIOB->BRR  = (1 << LCD_RW);
+    GPIOB->BRR  = (1 << LCD_RS);
+    GPIOA->BRR  = 0xFF;
+    GPIOA->BSRR = cmd & 0xFF;
+    GPIOB->BSRR = (1 << LCD_EN);
+    delay_us(2);
+    GPIOB->BRR  = (1 << LCD_EN);
+    delay_us(2000);
+}
+
+void lcd_sendData(unsigned char data)
+{
+    GPIOB->BRR  = (1 << LCD_RW);
+    GPIOB->BSRR = (1 << LCD_RS);
+    GPIOA->BRR  = 0xFF;
+    GPIOA->BSRR = data & 0xFF;
+    GPIOB->BSRR = (1 << LCD_EN);
+    delay_us(2);
+    GPIOB->BRR  = (1 << LCD_EN);
+    delay_us(50);
+}
+
+void lcd_init(void)
+{
+    GPIOB->BRR = (1 << LCD_EN);
+    delay_us(50000);
+    lcd_sendCommand(0x38);
+    lcd_sendCommand(0x38);
+    lcd_sendCommand(0x0C);
+    lcd_sendCommand(0x01);
+    lcd_sendCommand(0x06);
+}
+
+void lcd_print(const char *s)
+{
+    while (*s) lcd_sendData(*s++);
+}
+
+void lcd_printNum(uint32_t n, uint8_t digits)
+{
+    char buf[8];
+    int i;
+    for (i = digits - 1; i >= 0; i--) {
+        buf[i] = '0' + (char)(n % 10);
+        n /= 10;
+    }
+    buf[digits] = '\0';
+    lcd_print(buf);
+}
+
+// potentiometer adc measruing such that duty cycle is made
+void adc_init(void)
+{
+    RCC->APB2ENR |= (1 << 9);
+    RCC->CFGR = (RCC->CFGR & ~(3UL << 14)) | (2UL << 14);
+    ADC1->SQR3  = 8;
+    ADC1->SMPR2 = (7UL << 24);
+    ADC1->CR2 = (1UL << 20) | (7UL << 17) | (1UL << 0);
+
+    delay_us(10);
+
+    ADC1->CR2 |= (1UL << 3);
+    while (ADC1->CR2 & (1UL << 3));
+
+    ADC1->CR2 |= (1UL << 2);
+    while (ADC1->CR2 & (1UL << 2));
+}
+
+uint16_t adc_read(void)
+{
+    ADC1->CR2 |= (1UL << 22);
+    while (!(ADC1->SR & (1UL << 1)));
+    return (uint16_t)(ADC1->DR);
+}
+
+// non-actual-delaying timers for non-actual-delays
+void tim4_init(void)
+{
+    RCC->APB1ENR |= (1 << 2);
+    TIM4->PSC = 72 - 1;
+    TIM4->ARR = 0xFFFF;
+    TIM4->CR1 = 1;
+}
+
+void tim2_init(void)
+{
+    RCC->APB1ENR |= (1 << 0);
+    TIM2->PSC  = 7200 - 1;
+    TIM2->ARR  = 1000 - 1;
+    TIM2->SR   = 0;
+    TIM2->DIER = (1 << 0);
+    TIM2->CR1  = 1;
+    NVIC_EnableIRQ(TIM2_IRQn);
+}
+
+void tim3_init(void)
+{
+    RCC->APB1ENR |= (1 << 1);
+    TIM3->CCMR2 = 0x6800;
+    TIM3->CCER  = (1 << 12);
+    TIM3->CR1   = 0x80;
+    TIM3->PSC   = 0;
+    TIM3->ARR   = 24000 - 1;
+    TIM3->CCR4  = 0;
+    TIM3->EGR   = 1;
+    TIM3->CR1  |= 1;
+}
+
+void buzzer_setDuty(uint8_t pct)
+{
+    TIM3->CCR4 = (uint32_t)pct * 240;
+}
+
+// echolocate my balls
+void exti9_init(void)
+{
+    AFIO->EXTICR[2] &= ~(0xFUL << 4);
+    EXTI->RTSR |= (1 << 9);
+    EXTI->FTSR |= (1 << 9);
+    EXTI->IMR  |= (1 << 9);
+    NVIC_EnableIRQ(EXTI9_5_IRQn);
+}
+
+// echolosend my balls
+void trig_pulse(void)
+{
+    uint16_t t;
+    GPIOA->BSRR = (1 << 8);
+    t = TIM4->CNT;
+    while ((uint16_t)(TIM4->CNT - t) < 10);
+    GPIOA->BRR = (1 << 8);
+}
+
+//
+void dac_write(uint8_t code)
+{
+    GPIOB->ODR = (GPIOB->ODR & 0x00FF) | ((uint16_t)code << 8);
+}
+
+// this was very enjoyable 
+void led_set(uint8_t safe, uint8_t warn, uint8_t danger)
+{
+    if (safe)   GPIOA->BSRR = (1 << 10); else GPIOA->BRR = (1 << 10);
+    if (warn)   GPIOA->BSRR = (1 << 11); else GPIOA->BRR = (1 << 11);
+    if (danger) GPIOA->BSRR = (1 << 12); else GPIOA->BRR = (1 << 12);
+}
+
+// uhmm excuse me may i interrupt you
+void TIM2_IRQHandler(void)
+{
+    TIM2->SR = 0;
+    sample_flag = 1;
+}
+
+void EXTI9_5_IRQHandler(void)
+{
+    if (EXTI->PR & (1 << 9)) {
+        EXTI->PR = (1 << 9);
+
+        if (GPIOA->IDR & (1 << 9)) {
+            echo_rise = TIM4->CNT;
+            echo_started = 1;
+            echo_done = 0;
+        } else {
+            if (echo_started) {
+                uint16_t fall = TIM4->CNT;
+                echo_us = (uint16_t)(fall - echo_rise);
+                echo_done = 1;
+                echo_started = 0;
+            }
+        }
+    }
+}
+
+//here we go
+int main(void)
+{
+    RCC->APB2ENR |= 0xFC | (1 << 0);
+
+    //yo know the drill
+    GPIOA->CRL = 0x33333333;
+    GPIOA->CRH = 0x44433343;
+
+    GPIOB->CRL = 0x33344BB0;
+    GPIOB->CRH = 0x33333333;
+
+    GPIOA->ODR = 0;
+    GPIOB->ODR = 0;
+
+    adc_init();
+    tim4_init();
+    tim3_init();
+		tim1_init();
+    exti9_init();
+    lcd_init();
+    tim2_init();
+
+    while (1)
+    {
+        if (!sample_flag) continue;
+        sample_flag = 0;
+
+        if (echo_done) {
+            distance_cm = echo_us / 58;
+            if (distance_cm > 400) distance_cm = 400;
+        } else {
+            distance_cm = 400;
+        }
+
+        echo_done = 0;
+        echo_started = 0;
+
+        adc_raw = adc_read();
+        buzzer_duty = 10 + (uint8_t)((80UL * adc_raw) / 4095);
+
+        {
+            uint32_t dc = (distance_cm > DMAX_CM) ? DMAX_CM : distance_cm;
+            dac_code = (uint8_t)((255UL * dc) / DMAX_CM);
+        }
+
+        dac_write(dac_code);
+
+        if (distance_cm > D1_CM) {
+            led_set(1,0,0);
+            buzzer_setDuty(0);
+            warn_count = 0;
+        }
+        else if (distance_cm > D2_CM) {
+            led_set(0,1,0);
+            warn_count++;
+            if (warn_count >= 5) warn_count = 0;
+
+            if (warn_count < 3)
+                buzzer_setDuty(buzzer_duty);
+            else
+                buzzer_setDuty(0);
+        }
+        else {
+            led_set(0,0,1);
+            buzzer_setDuty(buzzer_duty);
+            warn_count = 0;
+        }
+
+        lcd_sendCommand(0x80);
+        lcd_print("d=");
+        lcd_printNum(distance_cm,3);
+        lcd_print("cm Ts=");
+        lcd_printNum(TS_MS,3);
+        lcd_print("ms");
+
+        lcd_sendCommand(0xC0);
+        lcd_print("DAC=");
+        lcd_printNum(dac_code,3);
+        lcd_print(" A=");
+        lcd_printNum(buzzer_duty,2);
+        lcd_print("%");
+
+        trig_pulse();
+    }
+}
